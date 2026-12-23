@@ -155,8 +155,8 @@ flowchart TB
 
 ```bash
 # 1. Clone the repository
-git clone https://github.com/<your-username>/finvault.git
-cd finvault
+git clone https://github.com/bhargavtimbadiya1010/Finvault.git
+cd Finvault
 
 # 2. (Optional) Create & activate a virtual environment
 python -m venv .venv

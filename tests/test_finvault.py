@@ -221,11 +221,24 @@ class TestDatabaseLedgerAndFeatures(unittest.TestCase):
         self.assertEqual(cnt1, cnt2)
         self.assertGreaterEqual(cnt1, 1)
 
-        # Goals
+        # Deleting a budget must also remove its stale alerts
+        self.repo.delete_budget(uid, food_b["id"])
+        self.assertEqual(
+            [a for a in self.repo.list_alerts(uid) if f"_{food_b['id']}_" in a["dedupe_key"]],
+            [],
+        )
+
+        # Goals: initial current_paise must create matching goal_contributions row
         gid = self.repo.create_goal(uid, "Laptop", 10_000_00, current_paise=4_000_00)
         res = self.repo.contribute_to_goal(uid, gid, 6_000_00)
         self.assertTrue(res["just_completed"])
         self.assertEqual(res["status"], "completed")
+        contribs = self.repo.list_goal_contributions(uid, gid)
+        contrib_sum = sum(
+            c["amount_paise"] if c["entry_type"] == "deposit" else -c["amount_paise"]
+            for c in contribs
+        )
+        self.assertEqual(contrib_sum, 10_000_00)
         with self.assertRaises(RepositoryError):
             self.repo.withdraw_from_goal(uid, gid, 20_000_00)
 

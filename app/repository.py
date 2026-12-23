@@ -1003,6 +1003,13 @@ class FinanceRepository:
     def delete_budget(self, user_id: int, budget_id: int) -> None:
         with self.db.transaction() as conn:
             conn.execute("DELETE FROM budgets WHERE id = ? AND user_id = ?", (budget_id, user_id))
+            conn.execute(
+                """
+                DELETE FROM alerts
+                WHERE user_id = ? AND (dedupe_key LIKE ? OR dedupe_key LIKE ?)
+                """,
+                (user_id, f"budget_80_{budget_id}_%", f"budget_100_{budget_id}_%"),
+            )
 
     def copy_budgets_from_previous_month(self, user_id: int, target_month_year: str) -> int:
         ym = _validate_month_year(target_month_year)
@@ -1162,6 +1169,9 @@ class FinanceRepository:
         description: str = "",
         color: str = "#10B981",
         icon: str = "shield",
+        initial_account_id: int | None = None,
+        initial_note: str = "Initial saved balance",
+        initial_date: str | None = None,
     ) -> int:
         clean_title = title.strip()
         if not clean_title:
@@ -1171,6 +1181,7 @@ class FinanceRepository:
         if tgt <= 0:
             raise RepositoryError("Target amount must be greater than zero.")
         dl = _validate_iso_date(deadline, "deadline") if deadline else None
+        init_dt = _validate_iso_date(initial_date or _today_iso(), "initial deposit date")
         status = "completed" if cur >= tgt else "active"
         with self.db.transaction() as conn:
             cursor = conn.execute(
@@ -1182,7 +1193,18 @@ class FinanceRepository:
                 """,
                 (user_id, clean_title, description.strip(), tgt, cur, dl, color, icon, status),
             )
-            return int(cursor.lastrowid)
+            goal_id = int(cursor.lastrowid)
+            if cur > 0:
+                conn.execute(
+                    """
+                    INSERT INTO goal_contributions (
+                        user_id, goal_id, account_id, transaction_id,
+                        entry_type, amount_paise, note, entry_date
+                    ) VALUES (?, ?, ?, NULL, 'deposit', ?, ?, ?)
+                    """,
+                    (user_id, goal_id, initial_account_id, cur, initial_note.strip() or "Initial saved balance", init_dt),
+                )
+            return goal_id
 
     def update_goal(
         self,
@@ -1506,6 +1528,13 @@ class FinanceRepository:
     def delete_bill(self, user_id: int, bill_id: int) -> None:
         with self.db.transaction() as conn:
             conn.execute("DELETE FROM recurring_bills WHERE id = ? AND user_id = ?", (bill_id, user_id))
+            conn.execute(
+                """
+                DELETE FROM alerts
+                WHERE user_id = ? AND (dedupe_key LIKE ? OR dedupe_key LIKE ?)
+                """,
+                (user_id, f"bill_overdue_{bill_id}_%", f"bill_soon_{bill_id}_%"),
+            )
 
     def mark_bill_paid(
         self,
@@ -1651,8 +1680,28 @@ class FinanceRepository:
                     )
                 )
 
-        if new_alerts:
-            with self.db.transaction() as conn:
+        # Prune stale alerts pointing to deleted budgets or bills
+        with self.db.transaction() as conn:
+            existing_budgets = {
+                int(r[0]) for r in conn.execute("SELECT id FROM budgets WHERE user_id = ?", (user_id,)).fetchall()
+            }
+            existing_bills = {
+                int(r[0]) for r in conn.execute("SELECT id FROM recurring_bills WHERE user_id = ?", (user_id,)).fetchall()
+            }
+            stale_ids = []
+            for al in conn.execute("SELECT id, dedupe_key FROM alerts WHERE user_id = ?", (user_id,)).fetchall():
+                dk = str(al["dedupe_key"])
+                parts = dk.split("_")
+                if dk.startswith("budget_") and len(parts) >= 3 and parts[2].isdigit():
+                    if int(parts[2]) not in existing_budgets:
+                        stale_ids.append(int(al["id"]))
+                elif dk.startswith("bill_") and len(parts) >= 3 and parts[2].isdigit():
+                    if int(parts[2]) not in existing_bills:
+                        stale_ids.append(int(al["id"]))
+            if stale_ids:
+                conn.executemany("DELETE FROM alerts WHERE id = ? AND user_id = ?", [(aid, user_id) for aid in stale_ids])
+
+            if new_alerts:
                 conn.executemany(
                     """
                     INSERT OR IGNORE INTO alerts (user_id, level, title, message, dedupe_key)

@@ -275,19 +275,13 @@ def seed_user_demo_data(
         ("Home Down Payment", 15_00_000_00, 6_40_000_00, (today + timedelta(days=900)).isoformat(), "#F59E0B", "home", "Long-term dream apartment corpus."),
     ]
     for title, tgt, curr, dl, color, icon, desc in goals_spec:
-        gid = repo.create_goal(
+        repo.create_goal(
             user_id, title, tgt, current_paise=curr, deadline=dl,
             color=color, icon=icon, description=desc,
+            initial_account_id=sbi_id,
+            initial_note="Accumulated savings deposit",
+            initial_date=(today - timedelta(days=15)).isoformat(),
         )
-        # Seed contribution history note atomically
-        with repo.db.transaction() as conn:
-            conn.execute(
-                """
-                INSERT INTO goal_contributions (user_id, goal_id, account_id, entry_type, amount_paise, note, entry_date)
-                VALUES (?, ?, ?, 'deposit', ?, 'Accumulated savings deposit', ?)
-                """,
-                (user_id, gid, sbi_id, curr, (today - timedelta(days=15)).isoformat()),
-            )
 
     # 5. Recurring Bills & Subscriptions (include 1 overdue & 2 due soon to demonstrate alerts!)
     bills_spec = [
